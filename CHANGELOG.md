@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2026-12-03)
+
+- Low battery warning via Telegram: one message when the charge drops below 15% on battery, armed or not. The next one comes after the battery is back at 20%. Respects the Telegram notification setting.
+- Charger state is read every 5 seconds instead of on every 10 ms tick. Each read starts a `pmset` process, which ran up to 100 times per second. An unplugged charger is now reported up to 5 seconds later.
+- The charger disconnect check runs only while armed. Arming reads the charger state at once as the starting point, so a charger pulled before arming no longer raises a false alarm. While disarmed, the dashboard's AC Power / Battery display comes from the battery check and can be up to a minute old.
+
 ## v0.5.0 — 2026-03-27
 
 ### Intruder Camera Capture

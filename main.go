@@ -36,7 +36,7 @@ type GuardState struct {
 	Moving    bool
 	MagEWMA   float64
 	LastAlert time.Time
-	LastACState bool // track AC state for disconnect detection
+	LastACState bool // charger state for the dashboard; the disconnect alert keeps its own (acWatcher)
 
 	// Geo-fence
 	AnchorLat float64
@@ -304,6 +304,9 @@ func main() {
 	// Start sensor monitoring loop
 	go monitorLoop(ctx, guard, accelRing)
 
+	// Low battery warning via Telegram
+	go batteryLoop(ctx, guard)
+
 	// Telegram bot command handler
 	go telegramBotHandler(ctx, guard)
 
@@ -556,6 +559,7 @@ func monitorLoop(ctx context.Context, guard *GuardState, ring *shm.RingBuffer) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	var lastTotal uint64
+	var acWatch acWatcher
 
 	for {
 		select {
@@ -631,24 +635,26 @@ func monitorLoop(ctx context.Context, guard *GuardState, ring *shm.RingBuffer) {
 			guard.mu.Lock()
 		}
 
-		// Check AC power state for disconnect alert
-		acNow := isOnAC()
-		if (guard.LocalArmed || guard.GeoArmed) && guard.LastACState && !acNow {
-			token := guard.Token
-			chatID := guard.ChatID
-			wantACAlarm := guard.AlarmEnabled && guard.ACDisconnectAlarm
-			acSound := guard.ACAlarmSound
-			if acSound == "" {
-				acSound = "Funk"
+		// Charger disconnect alert. Reads the charger state every few seconds
+		// while armed and not at all while disarmed (see acWatcher).
+		if checked, acNow, unplugged := acWatch.step(guard.LocalArmed || guard.GeoArmed, now, isOnAC); checked {
+			if unplugged {
+				token := guard.Token
+				chatID := guard.ChatID
+				wantACAlarm := guard.AlarmEnabled && guard.ACDisconnectAlarm
+				acSound := guard.ACAlarmSound
+				if acSound == "" {
+					acSound = "Funk"
+				}
+				guard.mu.Unlock()
+				go sendTelegramMessage(token, chatID, "*AC power disconnected!* Charger was unplugged while armed.")
+				if wantACAlarm {
+					go playAlarm(guard, acSound)
+				}
+				guard.mu.Lock()
 			}
-			guard.mu.Unlock()
-			go sendTelegramMessage(token, chatID, "*AC power disconnected!* Charger was unplugged while armed.")
-			if wantACAlarm {
-				go playAlarm(guard, acSound)
-			}
-			guard.mu.Lock()
+			guard.LastACState = acNow
 		}
-		guard.LastACState = acNow
 
 		localReady := guard.LocalArmed && guard.LocalDelay <= 0
 		geoReady := guard.GeoArmed && guard.GeoDelay <= 0
